@@ -273,4 +273,47 @@ public class GeneralMocking {
         assertEquals("match", t.concat("a", null));
         assertEquals("ab", t.concat("a", "b"));
     }
+
+    public static class PackagePrivateAndTypedClass {
+        String aPackagePrivateMethod() {
+            return "pkg";
+        }
+
+        public int getIntValue() {
+            return 1;
+        }
+
+        public boolean zBooleanValue() {
+            return true;
+        }
+    }
+
+    @Test
+    public void mockWithSharedClassLoaderFollowedByNonSharedClassLoader() {
+        PackagePrivateAndTypedClass sharedMock;
+        PackagePrivateAndTypedClass nonSharedMock;
+        String previousShareClassLoader = System.getProperty("dexmaker.share_classloader");
+        try {
+            System.setProperty("dexmaker.share_classloader", "true");
+            sharedMock = mock(PackagePrivateAndTypedClass.class);
+            System.setProperty("dexmaker.share_classloader", "false");
+            nonSharedMock = mock(PackagePrivateAndTypedClass.class);
+        } finally {
+            if (previousShareClassLoader == null) {
+                System.clearProperty("dexmaker.share_classloader");
+            } else {
+                System.setProperty("dexmaker.share_classloader", previousShareClassLoader);
+            }
+        }
+
+        when(nonSharedMock.getIntValue()).thenReturn(42);
+        when(nonSharedMock.zBooleanValue()).thenReturn(true);
+        when(sharedMock.getIntValue()).thenReturn(7);
+        when(sharedMock.zBooleanValue()).thenReturn(true);
+
+        assertEquals(42, nonSharedMock.getIntValue());
+        assertTrue(nonSharedMock.zBooleanValue());
+        assertEquals(7, sharedMock.getIntValue());
+        assertTrue(sharedMock.zBooleanValue());
+    }
 }

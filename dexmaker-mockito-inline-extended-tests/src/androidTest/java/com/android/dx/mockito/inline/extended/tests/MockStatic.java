@@ -88,6 +88,18 @@ public class MockStatic {
         }
     }
 
+    static abstract class AbstractClass {
+        static String returnA() {
+            return "abstractA";
+        }
+
+        static String returnB() {
+            return "abstractB";
+        }
+
+        abstract String abstractMethod();
+    }
+
     @Test
     public void spyStatic() throws Exception {
         ContentResolver resolver = InstrumentationRegistry.getTargetContext().getContentResolver();
@@ -428,5 +440,37 @@ public class MockStatic {
         } finally {
             session.finishMocking();
         }
+    }
+
+    @Test
+    public void mockStaticAbstractClass() {
+        MockitoSession session = mockitoSession().mockStatic(AbstractClass.class).startMocking();
+        try {
+            assertNull(AbstractClass.returnA());
+
+            doReturn("mockedA").when(AbstractClass::returnA);
+            assertEquals("mockedA", AbstractClass.returnA());
+            assertNull(AbstractClass.returnB());
+        } finally {
+            session.finishMocking();
+        }
+
+        assertEquals("abstractA", AbstractClass.returnA());
+        assertEquals("abstractB", AbstractClass.returnB());
+    }
+
+    @Test
+    public void spyStaticAbstractClass() {
+        MockitoSession session = mockitoSession().spyStatic(AbstractClass.class).startMocking();
+        try {
+            doReturn("spiedA").when(AbstractClass::returnA);
+            assertEquals("spiedA", AbstractClass.returnA());
+            assertEquals("abstractB", AbstractClass.returnB());
+        } finally {
+            session.finishMocking();
+        }
+
+        assertEquals("abstractA", AbstractClass.returnA());
+        assertEquals("abstractB", AbstractClass.returnB());
     }
 }

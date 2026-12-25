@@ -18,6 +18,9 @@ package com.android.dx.mockito.inline;
 
 import android.os.Build;
 
+import com.android.dx.stock.ProxyBuilder;
+import com.android.dx.stock.ProxyBuilder.MethodSetEntry;
+
 import org.mockito.Mockito;
 import org.mockito.creation.instance.Instantiator;
 import org.mockito.exceptions.base.MockitoException;
@@ -31,6 +34,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
@@ -134,11 +138,45 @@ public final class InlineStaticMockMaker implements MockMaker {
                 .DISPATCHER_CLASS, markerToHandler, classToMarker);
     }
 
+    private static Method[] getAbstractMethods(Class<?> typeToMock) {
+        Set<MethodSetEntry> abstractMethods = new HashSet<>();
+        Set<MethodSetEntry> nonAbstractMethods = new HashSet<>();
+
+        Class<?> superClass = typeToMock;
+        while (superClass != null) {
+            for (Method method : superClass.getDeclaredMethods()) {
+                if (Modifier.isAbstract(method.getModifiers())
+                        && !nonAbstractMethods.contains(new MethodSetEntry(method))) {
+                    abstractMethods.add(new MethodSetEntry(method));
+                } else {
+                    nonAbstractMethods.add(new MethodSetEntry(method));
+                }
+            }
+
+            for (Class<?> i : superClass.getInterfaces()) {
+                for (Method method : i.getMethods()) {
+                    if (Modifier.isAbstract(method.getModifiers())
+                            && !nonAbstractMethods.contains(new MethodSetEntry(method))) {
+                        abstractMethods.add(new MethodSetEntry(method));
+                    }
+                }
+            }
+
+            superClass = superClass.getSuperclass();
+        }
+
+        Method[] methodsToProxy = new Method[abstractMethods.size()];
+        int i = 0;
+        for (MethodSetEntry entry : abstractMethods) {
+            methodsToProxy[i++] = entry.originalMethod;
+        }
+        return methodsToProxy;
+    }
+
     @Override
     public <T> T createMock(MockCreationSettings<T> settings, MockHandler handler) {
         Class<T> typeToMock = settings.getTypeToMock();
-        if (!typeToMock.equals(mockingInProgressClass.get()) || Modifier.isAbstract(typeToMock
-                .getModifiers())) {
+        if (!typeToMock.equals(mockingInProgressClass.get()) || typeToMock.isInterface()) {
             return null;
         }
 
@@ -151,11 +189,37 @@ public final class InlineStaticMockMaker implements MockMaker {
                 (InstantiatorProvider2.class).getInstantiator(settings);
 
         T mock;
-        try {
-            mock = instantiator.newInstance(typeToMock);
-        } catch (org.mockito.creation.instance.InstantiationException e) {
-            throw new MockitoException("Unable to create mock instance of type '" + typeToMock
-                    .getSimpleName() + "'", e);
+        if (Modifier.isAbstract(typeToMock.getModifiers())) {
+            Class<? extends T> proxyClass;
+            try {
+                ProxyBuilder<T> builder = ProxyBuilder.forClass(typeToMock)
+                        .onlyMethods(getAbstractMethods(typeToMock))
+                        .withSharedClassLoader();
+                if (Build.VERSION.SDK_INT >= 28) {
+                    builder.markTrusted();
+                }
+                proxyClass = builder.buildProxyClass();
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new MockitoException("Failed to mock " + typeToMock, e);
+            }
+
+            try {
+                mock = instantiator.newInstance(proxyClass);
+            } catch (org.mockito.creation.instance.InstantiationException e) {
+                throw new MockitoException("Unable to create mock instance of type '"
+                        + typeToMock.getSimpleName() + "'", e);
+            }
+
+            ProxyBuilder.setInvocationHandler(mock, handlerAdapter);
+        } else {
+            try {
+                mock = instantiator.newInstance(typeToMock);
+            } catch (org.mockito.creation.instance.InstantiationException e) {
+                throw new MockitoException("Unable to create mock instance of type '"
+                        + typeToMock.getSimpleName() + "'", e);
+            }
         }
 
         if (classToMarker.containsKey(typeToMock)) {
@@ -171,9 +235,10 @@ public final class InlineStaticMockMaker implements MockMaker {
     public void resetMock(Object mock, MockHandler newHandler, MockCreationSettings settings) {
         InvocationHandlerAdapter adapter = getInvocationHandlerAdapter(mock);
         if (adapter != null) {
-            if (mockingInProgressClass.get() == mock.getClass()) {
+            Class<?> mockedClass = settings != null ? settings.getTypeToMock() : mock.getClass();
+            if (mockingInProgressClass.get() == mockedClass) {
                 markerToHandler.remove(mock);
-                classToMarker.remove(mock.getClass());
+                classToMarker.remove(mockedClass);
             } else {
                 adapter.setHandler(newHandler);
             }
@@ -186,14 +251,13 @@ public final class InlineStaticMockMaker implements MockMaker {
             return new TypeMockability() {
                 @Override
                 public boolean mockable() {
-                    return !Modifier.isAbstract(type.getModifiers()) && !type.isPrimitive() && type
-                            != String.class;
+                    return !type.isInterface() && !type.isPrimitive() && type != String.class;
                 }
 
                 @Override
                 public String nonMockableReason() {
-                    if (Modifier.isAbstract(type.getModifiers())) {
-                        return "abstract type";
+                    if (type.isInterface()) {
+                        return "interface";
                     }
 
                     if (type.isPrimitive()) {
